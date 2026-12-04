@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "181431165388",
+    "project_id": "yango-4b86e",
+    "storage_bucket": "yango-4b86e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:181431165388:android:1516f88869cd9c16083d69",
+        "android_client_info": {
+          "package_name": "com.yango.project.yango"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDWOfh4SONx73QQqOgCaGlLlpvPOr4Z_Zs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
