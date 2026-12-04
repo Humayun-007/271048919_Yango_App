@@ -1,0 +1,266 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function hasRole(role) {
+      return signedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == role;
+    }
+    function validLocation(name) {
+      return name in [
+        'Gulberg', 'DHA Phase 5', 'Model Town',
+        'Johar Town', 'Liberty Market', 'Forman Christian College',
+        'Packages Mall', 'Emporium Mall', 'Allama Iqbal International Airport',
+        'Lahore Railway Station', 'Bahria Town', 'Mall Road',
+        'Garden Town', 'Cantt', 'Askari 10',
+        'Lahore Fort', 'Badshahi Mosque', 'Minar-e-Pakistan',
+        'Shalimar Gardens', 'Lahore Museum', 'Lahore Zoo',
+        'Jilani Park', 'Bagh-e-Jinnah', 'Greater Iqbal Park',
+        'Gulshan-e-Iqbal Park', 'Model Town Park', 'Amanah Mall',
+        'Fortress Square Mall', 'Mall of Lahore', 'Xinhua Mall',
+        'Alhamra Art Centre', 'Samanabad', 'Wapda Town',
+        'Lahore Expo Centre'
+      ];
+    }
+    function validAdvance(oldStatus, newStatus) {
+      return (oldStatus == 'accepted' && newStatus == 'on_the_way') ||
+        (oldStatus == 'on_the_way' && newStatus == 'arrived') ||
+        (oldStatus == 'arrived' && newStatus == 'started') ||
+        (oldStatus == 'started' && newStatus == 'completed');
+    }
+
+    function lockPointsTo(userId, rideId) {
+      return getAfter(/databases/$(database)/documents/activeRideLocks/$(userId)).data.rideId == rideId;
+    }
+    function rideIsOver(rideId) {
+      return !exists(/databases/$(database)/documents/rides/$(rideId)) ||
+        get(/databases/$(database)/documents/rides/$(rideId)).data.status in ['completed', 'cancelled'];
+    }
+    function validLock(userId) {
+      let data = request.resource.data;
+      let ride = getAfter(/databases/$(database)/documents/rides/$(data.rideId)).data;
+      return signedIn() && request.auth.uid == userId
+        && data.keys().hasOnly(['rideId']) && data.rideId is string
+        && ((hasRole('passenger') && ride.passengerId == userId && ride.status == 'requested')
+          || (hasRole('driver') && ride.driverId == userId && ride.status == 'accepted'));
+    }
+    match /activeRideLocks/{userId} {
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow create: if validLock(userId);
+      allow update: if validLock(userId) && rideIsOver(resource.data.rideId);
+      allow delete, list: if false;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['name', 'email', 'role', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role in ['passenger', 'driver']
+        && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() && request.auth.uid == userId
+        && ((resource.data.role == 'driver' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'driverOnline']))
+          || (resource.data.role == 'passenger' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])))
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.get('driverOnline', false) is bool
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['driverOnline'])
+          || getAfter(/databases/$(database)/documents/driverDirectory/$(userId)).data.online == request.resource.data.get('driverOnline', false));
+      allow delete: if false;
+    }
+
+    // Private, size-limited classroom avatar. Never publish personal media in the directory.
+    match /users/{userId}/privateMedia/{mediaId} {
+      function owner() { return signedIn() && request.auth.uid == userId; }
+      allow get, delete: if owner() && mediaId == 'avatar';
+      allow create, update: if owner() && mediaId == 'avatar'
+        && request.resource.data.keys().hasAll(['data', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['data', 'updatedAt'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() > 0
+        && request.resource.data.data.size() <= 160000
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    // Explicitly shared, fictional driver trip card. The original profile and
+    // private photo are still private. Only a driver may edit their own card.
+    function validDriverDetails(d) {
+      return d is map && d.keys().hasAll(['displayName', 'make', 'model', 'color', 'plate', 'photo'])
+        && d.keys().hasOnly(['displayName', 'make', 'model', 'color', 'plate', 'photo'])
+        && d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 60
+        && d.make is string && d.make.size() > 0 && d.make.size() <= 40
+        && d.model is string && d.model.size() > 0 && d.model.size() <= 40
+        && d.color is string && d.color.size() > 0 && d.color.size() <= 30
+        && d.plate is string && d.plate.matches('DEMO-[A-Za-z0-9-]{1,16}')
+        && d.photo is string && d.photo.size() <= 160000;
+    }
+    match /users/{userId}/driverTripDetails/{cardId} {
+      allow get: if signedIn() && request.auth.uid == userId && cardId == 'card';
+      allow create, update: if signedIn() && request.auth.uid == userId
+        && hasRole('driver') && cardId == 'card' && validDriverDetails(request.resource.data);
+      allow list, delete: if false;
+    }
+    function matchesDriverCard(driverId) {
+      return request.resource.data.driverDetails ==
+        get(/databases/$(database)/documents/users/$(driverId)/driverTripDetails/card).data
+        && validDriverDetails(request.resource.data.driverDetails);
+    }
+
+    function driverBusyAfter(driverId) {
+      let lockPath = /databases/$(database)/documents/activeRideLocks/$(driverId);
+      return existsAfter(lockPath) && liveRideAfter(getAfter(lockPath).data.rideId);
+    }
+    function liveRideAfter(rideId) {
+      let ridePath = /databases/$(database)/documents/rides/$(rideId);
+      return existsAfter(ridePath) && !(getAfter(ridePath).data.status in ['completed', 'cancelled']);
+    }
+    function validDirectory(driverId) {
+      let profile = getAfter(/databases/$(database)/documents/users/$(driverId)).data;
+      return request.resource.data.keys().hasAll(['online', 'busy'])
+        && request.resource.data.keys().hasOnly(['online', 'busy'])
+        && request.resource.data.online is bool && request.resource.data.busy is bool
+        && profile.role == 'driver'
+        && request.resource.data.online == profile.get('driverOnline', false)
+        && request.resource.data.busy == driverBusyAfter(driverId);
+    }
+    function passengerCancelsLockedRide(driverId) {
+      let lock = get(/databases/$(database)/documents/activeRideLocks/$(driverId)).data;
+      let ridePath = /databases/$(database)/documents/rides/$(lock.rideId);
+      let before = get(ridePath).data;
+      let after = getAfter(ridePath).data;
+      return before.passengerId == request.auth.uid && before.driverId == driverId
+        && before.get('directoryTracked', false) == true
+        && before.status in ['accepted', 'on_the_way', 'arrived'] && after.status == 'cancelled';
+    }
+    match /driverDirectory/{driverId} {
+      allow get: if signedIn() && request.auth.uid == driverId;
+      allow read: if hasRole('passenger') && resource.data.online == true && resource.data.busy == false;
+      allow create, update: if signedIn() && request.auth.uid == driverId && validDirectory(driverId);
+      allow update: if hasRole('passenger')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['busy'])
+        && request.resource.data.busy == false && resource.data.busy == true
+        && passengerCancelsLockedRide(driverId);
+      allow delete: if false;
+    }
+    function directoryBusyAfter(driverId, busy) {
+      return getAfter(/databases/$(database)/documents/driverDirectory/$(driverId)).data.busy == busy;
+    }
+
+    match /users/{userId}/favorites/{favoriteId} {
+      function owner() {
+        return signedIn() && request.auth.uid == userId;
+      }
+      allow read, delete: if owner();
+      allow create, update: if owner()
+        && request.resource.data.keys().hasAll(['label', 'place'])
+        && request.resource.data.keys().hasOnly(['label', 'place'])
+        && request.resource.data.label is string
+        && request.resource.data.label.size() > 0
+        && request.resource.data.label.size() <= 50
+        && validLocation(request.resource.data.place);
+    }
+
+    match /rides/{rideId} {
+      allow get: if signedIn()
+        && exists(/databases/$(database)/documents/activeRideLocks/$(request.auth.uid))
+        && get(/databases/$(database)/documents/activeRideLocks/$(request.auth.uid)).data.rideId == rideId;
+      allow read: if signedIn() && (
+        resource.data.passengerId == request.auth.uid ||
+        resource.data.driverId == request.auth.uid ||
+        (resource.data.status == 'requested' && hasRole('driver'))
+      );
+
+      allow create: if hasRole('passenger')
+        && request.resource.data.keys().hasAll([
+          'passengerId', 'driverId', 'pickup', 'destination', 'vehicle',
+          'fare', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'passengerId', 'driverId', 'pickup', 'destination', 'vehicle',
+          'fare', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.passengerId == request.auth.uid
+        && lockPointsTo(request.auth.uid, rideId)
+        && request.resource.data.driverId == ''
+        && validLocation(request.resource.data.pickup)
+        && validLocation(request.resource.data.destination)
+        && request.resource.data.pickup != request.resource.data.destination
+        && request.resource.data.vehicle in ['Economy', 'Comfort', 'Bike', 'Rickshaw']
+        && request.resource.data.fare is int
+        && request.resource.data.fare >= 100 && request.resource.data.fare <= 1000
+        && request.resource.data.status == 'requested'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if signedIn()
+        && request.resource.data.updatedAt == request.time
+        && (
+          (hasRole('driver')
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('driverOnline', false) == true
+            && resource.data.status == 'requested'
+            && resource.data.driverId == ''
+            && request.resource.data.driverId == request.auth.uid
+            && lockPointsTo(request.auth.uid, rideId)
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.directoryTracked == true
+            && directoryBusyAfter(request.auth.uid, true)
+            && matchesDriverCard(request.auth.uid)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['driverId', 'status', 'updatedAt', 'directoryTracked', 'driverDetails']))
+          ||
+          (hasRole('driver')
+            && resource.data.driverId == request.auth.uid
+            && validAdvance(resource.data.status, request.resource.data.status)
+            && (request.resource.data.status != 'completed' || !resource.data.get('directoryTracked', false) || directoryBusyAfter(request.auth.uid, false))
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'updatedAt']))
+          ||
+          (resource.data.passengerId == request.auth.uid
+            && resource.data.status in ['requested', 'accepted', 'on_the_way', 'arrived']
+            && request.resource.data.status == 'cancelled'
+            && (!resource.data.get('directoryTracked', false) || resource.data.driverId == '' || directoryBusyAfter(resource.data.driverId, false))
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'updatedAt']))
+        );
+
+      // Independent feedback updates cannot modify status, locks or completion time.
+      function validTripMessage() {
+        let old = resource.data.get('tripMessages', []);
+        let next = request.resource.data.tripMessages;
+        let entry = next[old.size()];
+        return resource.data.driverId != ''
+          && resource.data.status in ['accepted', 'on_the_way', 'arrived', 'started']
+          && next is list && old is list && old.size() < 40
+          && entry is map && entry.keys().hasAll(['senderId', 'text'])
+          && entry.keys().hasOnly(['senderId', 'text'])
+          && entry.senderId == request.auth.uid
+          && ((resource.data.passengerId == request.auth.uid && entry.text in ['Ready for pickup', 'Thank you', 'Please check the trip status'])
+            || (resource.data.driverId == request.auth.uid && entry.text in ['On my way', 'I have arrived', 'Thank you']))
+          && next == old.concat([entry]);
+      }
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tripMessages'])
+        && validTripMessage();
+      allow update: if signedIn() && resource.data.passengerId == request.auth.uid
+        && resource.data.status == 'completed'
+        && !resource.data.keys().hasAny(['tripRating'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tripRating'])
+        && request.resource.data.tripRating is map
+        && request.resource.data.tripRating.keys().hasAll(['stars', 'review'])
+        && request.resource.data.tripRating.keys().hasOnly(['stars', 'review'])
+        && request.resource.data.tripRating.stars is int
+        && request.resource.data.tripRating.stars >= 1 && request.resource.data.tripRating.stars <= 5
+        && request.resource.data.tripRating.review in ['Good experience', 'Smooth trip', 'Needs improvement'];
+
+      allow delete: if signedIn()
+        && resource.data.passengerId == request.auth.uid
+        && resource.data.status in ['completed', 'cancelled'];
+    }
+  }
+}
